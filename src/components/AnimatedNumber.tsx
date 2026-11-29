@@ -5,14 +5,16 @@ interface AnimatedNumberProps {
   className?: string;
   prefix?: string;
   suffix?: string;
+  hardShadow?: boolean;
 }
 
-/** 数值跳动动画组件：当目标数值变化时平滑滚动并伴随微缩放脉冲 */
+/** 数值跳动动画组件：当目标数值变化时平滑滚动并伴随干脆缩放脉冲 */
 export function AnimatedNumber({
   value,
   className = '',
   prefix = '',
   suffix = '',
+  hardShadow = false,
 }: AnimatedNumberProps) {
   const [displayValue, setDisplayValue] = useState(value);
   const [pulsing, setPulsing] = useState(false);
@@ -25,15 +27,14 @@ export function AnimatedNumber({
 
     prevRef.current = endVal;
     setPulsing(true);
-    const pulseTimer = setTimeout(() => setPulsing(false), 380);
+    const pulseTimer = setTimeout(() => setPulsing(false), 320);
 
-    const duration = 420;
+    const duration = 380;
     const startTime = performance.now();
     let rafId = 0;
 
     const tick = (now: number) => {
       const progress = Math.min(1, (now - startTime) / duration);
-      // easeOutExpo 缓动曲线，前快后稳更具爽感
       const eased = progress === 1 ? 1 : 1 - Math.pow(2, -10 * progress);
       const current = Math.round(startVal + (endVal - startVal) * eased);
       setDisplayValue(current);
@@ -51,8 +52,9 @@ export function AnimatedNumber({
 
   return (
     <span
-      className={`inline-block tabular-nums transition-transform duration-300 ${
-        pulsing ? 'scale-120 brightness-125' : 'scale-100'
+      style={hardShadow ? { textShadow: '2px 2px 0 #09090B' } : undefined}
+      className={`inline-block tabular-nums transition-transform duration-200 ${
+        pulsing ? 'scale-110' : 'scale-100'
       } ${className}`}
     >
       {prefix}

@@ -1,4 +1,12 @@
 import {
+  getOriginOngoingMissions,
+  getOriginStarterMissions,
+  resolveDistinctAffinities,
+  type OriginMissionTemplate,
+} from '../config/narrativeConfig';
+import {
+  PERSONA_META,
+  STAT_KEYS,
   SYSTEM_CONFIG,
   TIME_FALLBACK_MISSIONS,
   type FallbackMissionPoolKey,
@@ -7,6 +15,7 @@ import type {
   ActiveMission,
   FocusMission,
   LifeOSState,
+  StatDelta,
   TimeSlotKey,
 } from '../types/system';
 
@@ -111,35 +120,191 @@ export function getMissionTimingStatus(
   };
 }
 
-/** 根据当前时间段与宿主主线挑选一条离线焦点任务（支持排除上一条实现“换一个”） */
+export interface PickMissionOptions {
+  excludeTitle?: string;
+  poolOverride?: FallbackMissionPoolKey;
+  isStarter?: boolean;
+}
+
+function cleanContextFragment(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\$\{[^}]*\}/g, '')
+    .replace(/\b(undefined|null|NaN)\b/gi, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function extractMainlineKeywords(mainline: string): string[] {
+  const cleaned = cleanContextFragment(mainline, 48);
+  if (!cleaned) return [];
+  const tokens = cleaned
+    .split(/[\s,，。、；;：:/\-|]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+  return Array.from(new Set(tokens)).slice(0, 6);
+}
+
+/** 根据当前时间段、宿主出身与主修倾向挑选一条离线焦点任务（支持排除上一条实现“换一个”） */
 export function pickOfflineFocusMission(
   state: LifeOSState,
-  excludeTitle?: string,
-  poolOverride?: FallbackMissionPoolKey,
+  optionsOrExcludeTitle?: string | PickMissionOptions,
+  legacyPoolOverride?: FallbackMissionPoolKey,
 ): FocusMission {
+  const opts: PickMissionOptions =
+    typeof optionsOrExcludeTitle === 'string'
+      ? {
+          excludeTitle: optionsOrExcludeTitle,
+          poolOverride: legacyPoolOverride,
+        }
+      : {
+          ...(optionsOrExcludeTitle ?? {}),
+          poolOverride:
+            optionsOrExcludeTitle?.poolOverride ?? legacyPoolOverride,
+        };
+
   const timeCtx = getCurrentTimeSlot();
-  const poolKey = poolOverride ?? timeCtx.slot;
-  const rawPool = TIME_FALLBACK_MISSIONS[poolKey];
-  const filtered =
-    excludeTitle && rawPool.length > 1
-      ? rawPool.filter((m) => m.title !== excludeTitle)
-      : rawPool;
-  const template = filtered[Math.floor(Math.random() * filtered.length)];
+  const poolKey: FallbackMissionPoolKey = opts.poolOverride ?? timeCtx.slot;
+  const narrative = state.profile?.narrative;
+  const originId = narrative?.originId ?? 'custom';
+  const originLabel =
+    cleanContextFragment(narrative?.originLabel, 24) || '逆袭线宿主';
+  const { primary: primaryAffinity, secondary: secondaryAffinity } =
+    resolveDistinctAffinities(
+      narrative?.primaryAffinity ?? 'INT',
+      narrative?.secondaryAffinity ?? 'WIL',
+    );
 
-  const mainline = state.profile.currentMainline.trim();
+  const mainline = cleanContextFragment(state.profile?.currentMainline, 48);
   const shortMainline =
-    mainline.length > 26 ? `${mainline.slice(0, 26)}...` : mainline;
+    mainline.length > 24 ? `${mainline.slice(0, 24)}…` : mainline;
 
-  const dramaPrompt = shortMainline
-    ? `【主线锁定：${shortMainline}】${template.dramaPrompt}`
-    : template.dramaPrompt;
+  const isStarter =
+    opts.isStarter ??
+    (state.logs.length === 0 &&
+      !state.activeMission &&
+      !state.focusMission &&
+      !opts.excludeTitle &&
+      !opts.poolOverride);
+
+  const excludeTitle =
+    opts.excludeTitle ?? (isStarter ? undefined : state.focusMission?.title);
+
+  // 组装候选池：出身专属任务 + 当前时段通用任务
+  const slotPool: OriginMissionTemplate[] = TIME_FALLBACK_MISSIONS[poolKey].map(
+    (m) => ({
+      ...m,
+      rewards: { ...m.rewards },
+      slotTags: [poolKey],
+    }),
+  );
+
+  let candidates: OriginMissionTemplate[];
+  if (poolKey === 'rescue') {
+    const originRescue = [
+      ...getOriginStarterMissions(originId, mainline),
+      ...getOriginOngoingMissions(originId),
+    ].filter(
+      (m) => m.durationMinutes <= 12 || m.slotTags?.includes('rescue'),
+    );
+    candidates = [...originRescue, ...slotPool];
+  } else if (isStarter) {
+    candidates = [
+      ...getOriginStarterMissions(originId, mainline),
+      ...slotPool,
+    ];
+  } else {
+    const originOngoing = getOriginOngoingMissions(originId).filter(
+      (m) => timeCtx.slot !== 'lateNight' || m.durationMinutes <= 15,
+    );
+    candidates = [...originOngoing, ...slotPool];
+  }
+
+  // 排除当前正在展示的任务标题，保证“换一个”绝不原地重复
+  const deduplicated =
+    excludeTitle && candidates.some((c) => c.title !== excludeTitle)
+      ? candidates.filter((c) => c.title !== excludeTitle)
+      : candidates;
+
+  const keywords = extractMainlineKeywords(mainline);
+
+  // 按出身、首日破局、主/副修属性、时段及主线相关性打分排序
+  const scored = deduplicated
+    .map((candidate) => {
+      let score = 0;
+      if (isStarter && candidate.isStarter) score += 60;
+      if (candidate.originTags?.includes(originId)) {
+        score += 35;
+      } else if (candidate.originTags && !candidate.originTags.includes(originId)) {
+        score -= 25;
+      }
+
+      const pVal = candidate.rewards[primaryAffinity] ?? 0;
+      if (pVal > 0) score += 25 + pVal;
+
+      const sVal = candidate.rewards[secondaryAffinity] ?? 0;
+      if (secondaryAffinity !== primaryAffinity && sVal > 0) {
+        score += 12 + sVal;
+      }
+
+      if (candidate.slotTags?.includes(poolKey)) score += 15;
+
+      if (keywords.length > 0) {
+        const textBlob = `${candidate.title} ${candidate.dramaPrompt}`;
+        if (keywords.some((kw) => textBlob.includes(kw))) {
+          score += 10;
+        }
+      }
+
+      return { candidate, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  let template: OriginMissionTemplate;
+  if (isStarter || scored.length === 1) {
+    template = scored[0].candidate;
+  } else {
+    const topScore = scored[0].score;
+    const topBand = scored
+      .filter((item) => item.score >= topScore - 12)
+      .slice(0, 3);
+    template = topBand[Math.floor(Math.random() * topBand.length)].candidate;
+  }
+
+  // 按主修属性微调奖励，确保完成任务必定回馈宿主的构筑方向
+  const shapedRewards: StatDelta = { ...template.rewards };
+  const activeKeyCount = STAT_KEYS.filter(
+    (k) => (shapedRewards[k] ?? 0) > 0,
+  ).length;
+  if ((shapedRewards[primaryAffinity] ?? 0) === 0) {
+    if (activeKeyCount < 4) {
+      shapedRewards[primaryAffinity] = 2;
+    }
+  } else {
+    shapedRewards[primaryAffinity] = Math.min(
+      12,
+      (shapedRewards[primaryAffinity] ?? 0) + 1,
+    );
+  }
+
+  // 组装安全、无占位符、带人格/主线上下文的行动指令
+  const personaMeta = PERSONA_META[state.settings.persona] ?? PERSONA_META.savage;
+  let dramaPrompt = template.dramaPrompt;
+  if (!dramaPrompt.startsWith('【首日主线：')) {
+    dramaPrompt = shortMainline
+      ? `【主线锁定：${shortMainline}】${dramaPrompt}`
+      : `【${originLabel}】${dramaPrompt}`;
+  } else if (isStarter) {
+    dramaPrompt = `${personaMeta.scanHeader} ${dramaPrompt}`;
+  }
 
   return {
     id: `fm_off_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
     title: template.title,
     dramaPrompt,
     durationMinutes: template.durationMinutes,
-    rewards: { ...template.rewards },
+    rewards: shapedRewards,
     coins: template.coins,
     timeTag: `${template.timeTag ?? timeCtx.label} · ${timeCtx.clockText}`,
     isAiGenerated: false,

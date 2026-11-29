@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ORIGIN_ARCHETYPES,
+  buildNarrativeFromBindPayload,
+  buildOfflineOnboardingGenesis,
+  computeInitialStatsFromAffinity,
+  getOriginExamplePrompts,
+} from '../config/narrativeConfig';
 import {
   getRealmInfo,
   pickPersonaLine,
@@ -6,8 +13,14 @@ import {
   STAT_META,
   SYSTEM_CONFIG,
 } from '../config/systemConfig';
+import {
+  advanceTutorialState,
+  createCompletedTutorialState,
+  createInitialTutorialState,
+} from '../config/tutorialConfig';
 import type {
   ActiveMission,
+  BindSystemPayload,
   BroadcastPayload,
   FeedEntry,
   FloatingTextItem,
@@ -24,10 +37,14 @@ import type {
 } from '../types/system';
 import {
   generateFocusMissionWithAI,
+  generateOnboardingGenesisWithAI,
   judgeUserInputWithAI,
 } from '../utils/aiDirector';
 import { isLLMConfigured, loadLLMConfig, saveLLMConfig } from '../utils/llm';
-import { judgeUserInputOffline } from '../utils/offlineRouter';
+import {
+  buildOfflineOverdueReply,
+  judgeUserInputOffline,
+} from '../utils/offlineRouter';
 import {
   playCoinRedeemSound,
   playCritSound,
@@ -44,11 +61,29 @@ import {
   sanitizeState,
   saveStateToStorage,
 } from '../utils/storage';
-import { pickOfflineFocusMission } from '../utils/timeContext';
+import {
+  getMissionTimingStatus,
+  pickOfflineFocusMission,
+} from '../utils/timeContext';
+
+/** 清洗绑定与个人设定字段，剔除占位符与异常令牌 */
+function cleanBindText(raw: string | undefined, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\$\{[^}]*\}/g, '')
+    .replace(/\b(undefined|null|NaN)\b/gi, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+let uidSeq = 0;
 
 /** 生成简短唯一 ID */
 function uid(prefix = 'id'): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  uidSeq += 1;
+  return `${prefix}_${Date.now().toString(36)}_${uidSeq.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 /** 合并新记忆到长期记忆库（自动去重并限制上限） */
@@ -110,10 +145,24 @@ function createActiveFromTemplate(
   };
 }
 
-/** 《逆袭系统 · LifeOS 2.0》核心全托管状态机 Hook */
+/** 若启动或导入恢复时停留在第 3 步播报核验但无瞬态弹窗，自动平滑推进至第 4 步避免卡死 */
+function reconcileTutorialWithoutBroadcast(state: LifeOSState): LifeOSState {
+  if (
+    state.tutorial.status === 'in_progress' &&
+    state.tutorial.currentStep === 'INSPECT_GROWTH_FEEDBACK'
+  ) {
+    return {
+      ...state,
+      tutorial: advanceTutorialState(state.tutorial, 'GROWTH_DISMISSED'),
+    };
+  }
+  return state;
+}
+
+/** 《逆袭系统 · LifeOS》核心全托管状态机 Hook */
 export function useLifeOS() {
   const [state, setState] = useState<LifeOSState>(() => {
-    const loaded = loadStateFromStorage();
+    const loaded = reconcileTutorialWithoutBroadcast(loadStateFromStorage());
     if (!loaded.focusMission) {
       return {
         ...loaded,
@@ -137,6 +186,16 @@ export function useLifeOS() {
 
   const llmConfigRef = useRef(llmConfig);
   llmConfigRef.current = llmConfig;
+
+  const broadcastRef = useRef<BroadcastPayload | null>(broadcast);
+  broadcastRef.current = broadcast;
+
+  const isJudgingRef = useRef(false);
+  const isRefreshingFocusRef = useRef(false);
+  const isBindingRef = useRef(false);
+  const isRedeemingRef = useRef(false);
+  const isConfessingRef = useRef(false);
+  const mutationEpochRef = useRef(0);
 
   // 主存档实时持久化到 localStorage
   useEffect(() => {
@@ -195,7 +254,7 @@ export function useLifeOS() {
       let expGain = 0;
       const badges: string[] = [];
 
-      if (isCrit) badges.push('⚡ 命运暴击×2');
+      if (isCrit) badges.push('命运暴击×2');
 
       for (const key of STAT_KEYS) {
         const delta = params.baseRewards[key] ?? 0;
@@ -217,7 +276,7 @@ export function useLifeOS() {
       const didLevelUp = newRealm.level > oldRealm.level;
 
       if (didLevelUp) {
-        badges.push(`👑 晋升 ${newRealm.fullLabel}`);
+        badges.push(`晋升 ${newRealm.fullLabel}`);
         playLevelUpSound(baseState.settings.soundEnabled);
       } else if (isCrit) {
         playCritSound(baseState.settings.soundEnabled);
@@ -228,8 +287,8 @@ export function useLifeOS() {
       const floats: Omit<FloatingTextItem, 'id'>[] = [];
       if (isCrit) {
         floats.push({
-          text: '⚡ 命运暴击 ×2！',
-          color: '#FBBF24',
+          text: '命运暴击 ×2',
+          color: '#FACC15',
           offsetX: 0,
           delayMs: 0,
         });
@@ -240,7 +299,7 @@ export function useLifeOS() {
         if (val && val > 0) {
           floats.push({
             text: `${STAT_META[key].name} +${val}`,
-            color: isCrit ? '#FBBF24' : STAT_META[key].colorHex,
+            color: isCrit ? '#FACC15' : '#F4F4F0',
             offsetX: ((idx % 3) - 1) * 34,
             delayMs: (isCrit ? 110 : 0) + idx * 95,
           });
@@ -250,7 +309,7 @@ export function useLifeOS() {
       if (finalCoins > 0) {
         floats.push({
           text: `金币 +${finalCoins}`,
-          color: '#F59E0B',
+          color: '#FACC15',
           offsetX: 20,
           delayMs: (isCrit ? 110 : 0) + idx * 95,
         });
@@ -274,7 +333,7 @@ export function useLifeOS() {
           ...params.extraProfilePatch,
           updatedAt: now,
         };
-        badges.push('🎯 更新隐藏画像');
+        badges.push('更新隐藏画像');
       }
       let addedMemNote = params.newMemoryNote;
       if (params.extraMemories && params.extraMemories.length > 0) {
@@ -286,7 +345,7 @@ export function useLifeOS() {
             updatedAt: now,
           };
           addedMemNote = addedMemNote ?? merged.added[0];
-          badges.push(`🧠 记住规律`);
+          badges.push('记住规律');
         }
       }
 
@@ -350,16 +409,16 @@ export function useLifeOS() {
         ),
       };
 
-      setBroadcast({
+      const bcPayload: BroadcastPayload = {
         id: uid('bc'),
         variant: isCrit ? 'crit' : 'normal',
         badgeText: isCrit
-          ? '⚡ 叮！触发命运暴击（收益翻倍）'
+          ? '触发命运暴击（收益翻倍）'
           : params.logType === 'demon'
-            ? '🔥 叮！成功反杀心魔'
+            ? '成功反杀心魔'
             : params.logType === 'sudden'
-              ? '⚡ 叮！限时行动结算完成'
-              : '✨ 叮！系统实绩核验入账',
+              ? '限时行动结算完成'
+              : '系统实绩核验入账',
         questTitle: params.title,
         personaLine: replyLine,
         newMemoryNote: addedMemNote,
@@ -373,7 +432,9 @@ export function useLifeOS() {
               newRealm: newRealm.fullLabel,
             }
           : undefined,
-      });
+      };
+      broadcastRef.current = bcPayload;
+      setBroadcast(bcPayload);
 
       return { nextState, badges };
     },
@@ -387,12 +448,14 @@ export function useLifeOS() {
       const now = Date.now();
       const todayKey = getLocalDateKey(now);
 
-      // 1. 先处理“成果汇报 / 反杀心魔”结算
+      // 1. 先处理“成果汇报 / 反杀心魔”结算（会打开中央播报弹窗）
       if (verdict.intent === 'CLAIM_DONE') {
+        const primaryAffinity =
+          prev.profile.narrative?.primaryAffinity ?? 'INT';
         const { nextState } = settlePositiveOutcome(prev, {
           title: verdict.actionTitle || userText.slice(0, 24),
           logType: verdict.isDemonSlay ? 'demon' : 'quest',
-          baseRewards: verdict.statDelta ?? { INT: 5, GOL: 4 },
+          baseRewards: verdict.statDelta ?? { [primaryAffinity]: 6, WIL: 3 },
           baseCoins: verdict.coins ?? 16,
           customReply: verdict.reply,
           extraProfilePatch: verdict.profilePatch,
@@ -400,7 +463,15 @@ export function useLifeOS() {
           feedUserText: userText,
           isAiVerdict: isAi,
         });
-        setState(nextState);
+        const progressedState: LifeOSState = {
+          ...nextState,
+          tutorial: advanceTutorialState(
+            nextState.tutorial,
+            'ONEBOX_JUDGED_WITH_BROADCAST',
+          ),
+        };
+        stateRef.current = progressedState;
+        setState(progressedState);
         return;
       }
 
@@ -413,7 +484,7 @@ export function useLifeOS() {
           ...verdict.profilePatch,
           updatedAt: now,
         };
-        badges.push('🎯 已更新隐藏主线');
+        badges.push('已更新隐藏主线');
       }
 
       let addedMemoryNote: string | undefined;
@@ -426,11 +497,11 @@ export function useLifeOS() {
             updatedAt: now,
           };
           addedMemoryNote = merged.added[0];
-          badges.push(`🧠 沉淀 ${merged.added.length} 条记忆`);
+          badges.push(`沉淀 ${merged.added.length} 条记忆`);
         }
       }
 
-      // 2. 破戒扣分 + 立刻拉起急救任务
+      // 2. 破戒扣分 + 立刻拉起急救任务（会打开中央播报弹窗）
       if (verdict.intent === 'CONFESS_DEBUFF') {
         playWarningSound(prev.settings.soundEnabled);
         const debuffDelta = verdict.statDelta ?? { WIL: -5 };
@@ -449,7 +520,7 @@ export function useLifeOS() {
             badges.push(`${STAT_META[key].name} ${val}`);
             floats.push({
               text: `${STAT_META[key].name} ${val}`,
-              color: '#EF4444',
+              color: '#E60012',
               offsetX: ((idx % 2) - 0.5) * 44,
               delayMs: idx * 100,
             });
@@ -458,17 +529,17 @@ export function useLifeOS() {
         }
         spawnFloatingTexts(floats);
 
-        // 若 AI 未主动返回急救任务，使用 5 分钟零阻力破冰急救兜底，确保破戒后立即止损
         const rescueTemplate =
           verdict.assignedMission ??
-          pickOfflineFocusMission(prev, prev.focusMission?.title, 'rescue');
+          pickOfflineFocusMission(prev, {
+            excludeTitle: prev.focusMission?.title,
+            poolOverride: 'rescue',
+          });
         const created = createActiveFromTemplate(
           rescueTemplate,
           Boolean(verdict.assignedMission && isAi),
         );
-        const nextActive = created.active;
-        const nextFocus = created.mission;
-        badges.push(`⏱️ 已拉起 ${created.mission.durationMinutes}m 急救`);
+        badges.push(`已拉起 ${created.mission.durationMinutes}m 急救`);
 
         const debuffLog: GrowthLogEntry = {
           id: uid('log'),
@@ -489,37 +560,48 @@ export function useLifeOS() {
           isAi,
         };
 
-        setState({
+        const nextState: LifeOSState = {
           ...prev,
           profile: nextProfile,
           stats: nextStats,
           totalExp: Math.max(0, prev.totalExp - actualExpLost),
-          activeMission: nextActive,
-          focusMission: nextFocus,
+          activeMission: created.active,
+          focusMission: created.mission,
           feed: [feedEntry, ...prev.feed].slice(0, SYSTEM_CONFIG.MAX_FEED_ENTRIES),
           logs: [debuffLog, ...prev.logs].slice(0, SYSTEM_CONFIG.MAX_LOG_ENTRIES),
-        });
+          tutorial: advanceTutorialState(
+            prev.tutorial,
+            'ONEBOX_JUDGED_WITH_BROADCAST',
+          ),
+        };
+        stateRef.current = nextState;
+        setState(nextState);
 
-        setBroadcast({
+        const bcPayload: BroadcastPayload = {
           id: uid('bc'),
           variant: 'debuff',
-          badgeText: '⚠️ 警报！检测到失控破戒',
+          badgeText: '警报 · 检测到失控破戒',
           questTitle: verdict.actionTitle || '破戒扣分记录',
           personaLine: verdict.reply,
           newMemoryNote: addedMemoryNote,
           statChanges: debuffDelta,
-        });
+        };
+        broadcastRef.current = bcPayload;
+        setBroadcast(bcPayload);
         return;
       }
 
-      // 3. 请求派单（急救 / 卡壳 / 空档） -> 立即激活倒计时任务
+      // 3. 请求派单（急救 / 卡壳 / 空档） -> 立即激活倒计时任务（无中央播报弹窗）
       if (verdict.intent === 'REQUEST_QUEST') {
         playScanSound(prev.settings.soundEnabled);
         const tpl =
           verdict.assignedMission ??
-          pickOfflineFocusMission(prev, prev.focusMission?.title, 'rescue');
+          pickOfflineFocusMission(prev, {
+            excludeTitle: prev.focusMission?.title,
+            poolOverride: 'rescue',
+          });
         const created = createActiveFromTemplate(tpl, isAi);
-        badges.push(`⚡ 已启动 ${created.mission.durationMinutes}m 任务`);
+        badges.push(`已启动 ${created.mission.durationMinutes}m 任务`);
 
         const feedEntry: FeedEntry = {
           id: uid('fd'),
@@ -531,27 +613,33 @@ export function useLifeOS() {
           isAi,
         };
 
-        setState({
+        const nextState: LifeOSState = {
           ...prev,
           profile: nextProfile,
           activeMission: created.active,
           focusMission: created.mission,
           feed: [feedEntry, ...prev.feed].slice(0, SYSTEM_CONFIG.MAX_FEED_ENTRIES),
-        });
+          tutorial: advanceTutorialState(
+            prev.tutorial,
+            'ONEBOX_JUDGED_NO_BROADCAST',
+          ),
+        };
+        stateRef.current = nextState;
+        setState(nextState);
         return;
       }
 
-      // 4. 申请兑换奖励 -> 动态报价核销（足够则批条，不足则推荐赚钱任务）
+      // 4. 申请兑换奖励 -> 动态报价核销（足够则批条并弹窗，不足则推送赚钱任务无弹窗）
       if (verdict.intent === 'REDEEM_REWARD') {
         const cost = Math.max(10, verdict.rewardCost ?? 35);
         const rewardTitle = verdict.actionTitle || userText.slice(0, 22);
 
         if (prev.coins >= cost) {
           playCoinRedeemSound(prev.settings.soundEnabled);
-          badges.push(`金币 -${cost}`, '🎉 已批条放行');
+          badges.push(`金币 -${cost}`, '已批条放行');
           spawnFloatingTexts([
-            { text: '🎉 批条放行！', color: '#FBBF24', offsetX: 0, delayMs: 0 },
-            { text: `金币 -${cost}`, color: '#06B6D4', offsetX: 16, delayMs: 110 },
+            { text: '批条放行', color: '#FACC15', offsetX: 0, delayMs: 0 },
+            { text: `金币 -${cost}`, color: '#F4F4F0', offsetX: 16, delayMs: 110 },
           ]);
 
           const redeemLog: GrowthLogEntry = {
@@ -573,33 +661,41 @@ export function useLifeOS() {
             isAi,
           };
 
-          setState({
+          const nextState: LifeOSState = {
             ...prev,
             profile: nextProfile,
             coins: prev.coins - cost,
             feed: [feedEntry, ...prev.feed].slice(0, SYSTEM_CONFIG.MAX_FEED_ENTRIES),
             logs: [redeemLog, ...prev.logs].slice(0, SYSTEM_CONFIG.MAX_LOG_ENTRIES),
-          });
+            tutorial: advanceTutorialState(
+              prev.tutorial,
+              'ONEBOX_JUDGED_WITH_BROADCAST',
+            ),
+          };
+          stateRef.current = nextState;
+          setState(nextState);
 
-          setBroadcast({
+          const bcPayload: BroadcastPayload = {
             id: uid('bc'),
             variant: 'redeem',
-            badgeText: '🎉 叮！系统已准许犒赏放行',
+            badgeText: '系统已准许犒赏放行',
             questTitle: rewardTitle,
             personaLine: verdict.reply,
             newMemoryNote: addedMemoryNote,
             coinChange: -cost,
-          });
+          };
+          broadcastRef.current = bcPayload;
+          setBroadcast(bcPayload);
           return;
         }
 
-        // 金币不足：警告提示 + 若附带赚钱任务则推送到焦点卡
+        // 金币不足：警告提示 + 若附带赚钱任务则推送到焦点卡（无中央弹窗）
         playWarningSound(prev.settings.soundEnabled);
         badges.push(`需 ${cost} 金币（差 ${cost - prev.coins}）`);
         spawnFloatingTexts([
           {
             text: `金币不足（差 ${cost - prev.coins}）`,
-            color: '#EF4444',
+            color: '#E60012',
             offsetX: 0,
             delayMs: 0,
           },
@@ -612,7 +708,7 @@ export function useLifeOS() {
             id: uid('fm_earn'),
             isAiGenerated: isAi,
           };
-          badges.push('🎯 已推送赏金任务');
+          badges.push('已推送赏金任务');
         }
 
         const feedEntry: FeedEntry = {
@@ -625,16 +721,22 @@ export function useLifeOS() {
           isAi,
         };
 
-        setState({
+        const nextState: LifeOSState = {
           ...prev,
           profile: nextProfile,
           focusMission: nextFocus,
           feed: [feedEntry, ...prev.feed].slice(0, SYSTEM_CONFIG.MAX_FEED_ENTRIES),
-        });
+          tutorial: advanceTutorialState(
+            prev.tutorial,
+            'ONEBOX_JUDGED_NO_BROADCAST',
+          ),
+        };
+        stateRef.current = nextState;
+        setState(nextState);
         return;
       }
 
-      // 5. UPDATE_CONTEXT / CHITCHAT
+      // 5. UPDATE_CONTEXT / CHITCHAT（无中央播报弹窗）
       playSystemDing(prev.settings.soundEnabled);
       let nextFocus = prev.focusMission;
       if (verdict.assignedMission) {
@@ -643,7 +745,7 @@ export function useLifeOS() {
           id: uid('fm_hint'),
           isAiGenerated: isAi,
         };
-        badges.push('⚡ 已生成建议行动');
+        badges.push('已生成建议行动');
       }
 
       const feedEntry: FeedEntry = {
@@ -656,25 +758,33 @@ export function useLifeOS() {
         isAi,
       };
 
-      setState({
+      const nextState: LifeOSState = {
         ...prev,
         profile: nextProfile,
         focusMission: nextFocus,
         feed: [feedEntry, ...prev.feed].slice(0, SYSTEM_CONFIG.MAX_FEED_ENTRIES),
-      });
+        tutorial: advanceTutorialState(
+          prev.tutorial,
+          'ONEBOX_JUDGED_NO_BROADCAST',
+        ),
+      };
+      stateRef.current = nextState;
+      setState(nextState);
     },
     [settlePositiveOutcome, spawnFloatingTexts],
   );
 
-  /** 万能一句话指令框（One-Box）统一提交入口 */
+  /** 万能一句话指令框（One-Box）统一提交入口（LLM 超时/异常时自动降级本地规则裁决） */
   const submitOneBoxInput = useCallback(
     async (
       rawText: string,
       options?: { forceOffline?: boolean },
     ): Promise<boolean> => {
       const cleanText = rawText.trim();
-      if (!cleanText || isJudging) return false;
+      if (!cleanText || isJudgingRef.current) return false;
 
+      isJudgingRef.current = true;
+      const myEpoch = mutationEpochRef.current;
       const cfg = llmConfigRef.current;
       const curr = stateRef.current;
       setAiErrorNotice(null);
@@ -683,68 +793,112 @@ export function useLifeOS() {
         setIsJudging(true);
         try {
           const verdict = await judgeUserInputWithAI(cfg, curr, cleanText);
+          if (mutationEpochRef.current !== myEpoch) return false;
           applyVerdict(cleanText, verdict, true);
           return true;
         } catch (err) {
+          if (mutationEpochRef.current !== myEpoch) return false;
           const msg = err instanceof Error ? err.message : 'AI 裁决请求失败';
-          setAiErrorNotice(msg);
-          return false;
+          setAiErrorNotice(`${msg}（已自动切换离线规则裁决）`);
+          const latest = stateRef.current;
+          const offlineVerdict = judgeUserInputOffline(latest, cleanText);
+          applyVerdict(cleanText, offlineVerdict, false);
+          return true;
         } finally {
-          setIsJudging(false);
+          if (mutationEpochRef.current === myEpoch) {
+            isJudgingRef.current = false;
+            setIsJudging(false);
+          }
         }
       }
 
-      // 未配 Key 或用户主动选用本地规则裁决
-      const offlineVerdict = judgeUserInputOffline(curr, cleanText);
-      applyVerdict(cleanText, offlineVerdict, false);
-      return true;
+      // 未配 Key 或用户主动选用本地规则裁决（微任务释放锁，拦截同 tick 连击）
+      try {
+        const offlineVerdict = judgeUserInputOffline(curr, cleanText);
+        applyVerdict(cleanText, offlineVerdict, false);
+        return true;
+      } finally {
+        queueMicrotask(() => {
+          if (mutationEpochRef.current === myEpoch) {
+            isJudgingRef.current = false;
+          }
+        });
+      }
     },
-    [applyVerdict, isJudging],
+    [applyVerdict],
   );
 
   /** 刷新首页唯一【当下焦点行动卡】 */
   const refreshFocusMission = useCallback(async () => {
+    if (isRefreshingFocusRef.current) return;
     const curr = stateRef.current;
+    if (curr.activeMission) return;
+
     const cfg = llmConfigRef.current;
     const excludeTitle = curr.focusMission?.title;
+    const myEpoch = mutationEpochRef.current;
 
     if (isLLMConfigured(cfg)) {
+      isRefreshingFocusRef.current = true;
       setIsRefreshingFocus(true);
       setAiErrorNotice(null);
       try {
         const aiMission = await generateFocusMissionWithAI(cfg, curr, excludeTitle);
-        playScanSound(curr.settings.soundEnabled);
-        setState((prev) => ({
-          ...prev,
+        if (mutationEpochRef.current !== myEpoch) return;
+        const latest = stateRef.current;
+        if (latest.activeMission) return;
+        playScanSound(latest.settings.soundEnabled);
+        const nextState: LifeOSState = {
+          ...latest,
           focusMission: aiMission,
-        }));
+        };
+        stateRef.current = nextState;
+        setState(nextState);
         return;
       } catch (err) {
+        if (mutationEpochRef.current !== myEpoch) return;
         const msg = err instanceof Error ? err.message : 'AI 换任务失败';
         setAiErrorNotice(`${msg}（已切换时间感知离线任务）`);
       } finally {
-        setIsRefreshingFocus(false);
+        if (mutationEpochRef.current === myEpoch) {
+          isRefreshingFocusRef.current = false;
+          setIsRefreshingFocus(false);
+        }
       }
     }
 
-    const nextOffline = pickOfflineFocusMission(curr, excludeTitle);
-    playScanSound(curr.settings.soundEnabled);
-    setState((prev) => ({
-      ...prev,
-      focusMission: nextOffline,
-    }));
+    isRefreshingFocusRef.current = true;
+    try {
+      const latest = stateRef.current;
+      if (latest.activeMission) return;
+      const nextOffline = pickOfflineFocusMission(latest, { excludeTitle });
+      playScanSound(latest.settings.soundEnabled);
+      const nextState: LifeOSState = {
+        ...latest,
+        focusMission: nextOffline,
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+    } finally {
+      queueMicrotask(() => {
+        if (mutationEpochRef.current === myEpoch) {
+          isRefreshingFocusRef.current = false;
+        }
+      });
+    }
   }, []);
 
-  /** 点击【⚡ 接令开干】：启动当前焦点卡倒计时 */
+  /** 点击【⚡ 接令开干】：启动当前焦点卡倒计时并推进首日引导 */
   const acceptFocusMission = useCallback(() => {
     const curr = stateRef.current;
+    if (curr.activeMission) return;
     const target = curr.focusMission ?? pickOfflineFocusMission(curr);
     const now = Date.now();
     const totalSec = Math.max(1, target.durationMinutes) * 60;
 
     playScanSound(curr.settings.soundEnabled);
-    setState((prev) => ({
-      ...prev,
+    const nextState: LifeOSState = {
+      ...curr,
       focusMission: target,
       activeMission: {
         mission: target,
@@ -753,7 +907,10 @@ export function useLifeOS() {
         remainingSeconds: totalSec,
         isPaused: false,
       },
-    }));
+      tutorial: advanceTutorialState(curr.tutorial, 'MISSION_ENGAGED'),
+    };
+    stateRef.current = nextState;
+    setState(nextState);
   }, []);
 
   /** 暂停或恢复进行中任务的倒计时 */
@@ -798,8 +955,12 @@ export function useLifeOS() {
   const completeActiveMission = useCallback(() => {
     const curr = stateRef.current;
     if (!curr.activeMission) return;
+
+    const myEpoch = mutationEpochRef.current;
     const finished = curr.activeMission.mission;
-    const nextOfflineFocus = pickOfflineFocusMission(curr, finished.title);
+    const nextOfflineFocus = pickOfflineFocusMission(curr, {
+      excludeTitle: finished.title,
+    });
 
     const { nextState } = settlePositiveOutcome(curr, {
       title: `【限时达成】${finished.title}`,
@@ -809,15 +970,27 @@ export function useLifeOS() {
       clearActive: true,
       nextFocusMission: nextOfflineFocus,
     });
-    setState(nextState);
+    const progressedState: LifeOSState = {
+      ...nextState,
+      tutorial: advanceTutorialState(nextState.tutorial, 'MISSION_ENGAGED'),
+    };
+    stateRef.current = progressedState;
+    setState(progressedState);
 
-    // 若已配 LLM，后台静默生成下一张贴合最新战报的焦点卡（失败静默不打扰）
+    // 若已配 LLM，后台静默生成下一张贴合最新战报的焦点卡（受 mutationEpochRef 保护）
     const cfg = llmConfigRef.current;
     if (isLLMConfigured(cfg)) {
-      generateFocusMissionWithAI(cfg, nextState, finished.title)
+      generateFocusMissionWithAI(cfg, progressedState, finished.title)
         .then((freshAi) => {
+          if (mutationEpochRef.current !== myEpoch) return;
           setState((p) => {
-            if (p.activeMission) return p;
+            if (
+              p.activeMission ||
+              !p.hasBound ||
+              p.focusMission?.id !== nextOfflineFocus.id
+            ) {
+              return p;
+            }
             return { ...p, focusMission: freshAi };
           });
         })
@@ -825,123 +998,301 @@ export function useLifeOS() {
     }
   }, [settlePositiveOutcome]);
 
-  /** 🚨 超时抓包：宿主点击【坦白摸鱼，认罚并急救】 */
+  /** 超时抓包：宿主点击【坦白摸鱼，认罚并急救】 */
   const confessOverdueMission = useCallback(() => {
     const prev = stateRef.current;
-    if (!prev.activeMission) return;
+    if (
+      isConfessingRef.current ||
+      !prev.activeMission ||
+      !getMissionTimingStatus(prev.activeMission).isOverdueTrap
+    ) {
+      return;
+    }
 
-    const overdueTitle = prev.activeMission.mission.title;
-    playWarningSound(prev.settings.soundEnabled);
-    spawnFloatingTexts([
-      { text: '意志 -5', color: '#EF4444', offsetX: 0, delayMs: 0 },
-      { text: '🚨 触发 5m 急救破冰', color: '#F59E0B', offsetX: 10, delayMs: 120 },
-    ]);
-
-    const now = Date.now();
-    const todayKey = getLocalDateKey(now);
-    const beforeWil = prev.stats.WIL;
-    const afterWil = Math.max(0, beforeWil - 5);
-    const lostExp = beforeWil - afterWil;
-
-    const rescueTpl = pickOfflineFocusMission(prev, overdueTitle, 'rescue');
-    const created = createActiveFromTemplate(rescueTpl, false);
-
-    const debuffLog: GrowthLogEntry = {
-      id: uid('log'),
-      timestamp: now,
-      dateKey: todayKey,
-      type: 'debuff',
-      title: `超时抓包认罚：${overdueTitle}`,
-      statChanges: { WIL: -5 },
-    };
-
-    const replyLine = `超时了才回来？算你老实认栽。已扣意志 -5，同时直接给你切了 5 分钟最小急救破冰，别让愧疚感变成继续刷手机的借口！`;
-    const feedEntry: FeedEntry = {
-      id: uid('fd'),
-      timestamp: now,
-      userText: `【超时抓包】未按时完成《${overdueTitle}》，坦白摸鱼认罚`,
-      intent: 'CONFESS_DEBUFF',
-      reply: replyLine,
-      badges: ['意志 -5', `⏱️ 切入 ${created.mission.durationMinutes}m 急救`],
-      isAi: false,
-    };
-
-    setState({
-      ...prev,
-      stats: { ...prev.stats, WIL: afterWil },
-      totalExp: Math.max(0, prev.totalExp - lostExp),
-      activeMission: created.active,
-      focusMission: created.mission,
-      feed: [feedEntry, ...prev.feed].slice(0, SYSTEM_CONFIG.MAX_FEED_ENTRIES),
-      logs: [debuffLog, ...prev.logs].slice(0, SYSTEM_CONFIG.MAX_LOG_ENTRIES),
-    });
-
-    setBroadcast({
-      id: uid('bc'),
-      variant: 'debuff',
-      badgeText: '🚨 超时抓包 · 认罚并已切换急救',
-      questTitle: overdueTitle,
-      personaLine: replyLine,
-      statChanges: { WIL: -5 },
-    });
-  }, [spawnFloatingTexts]);
-
-  /** 首次打开极简觉醒绑定 */
-  const bindSystem = useCallback(
-    async (params: {
-      nickname: string;
-      introText?: string;
-      newLlmConfig?: LLMConfig;
-    }) => {
-      const finalName = params.nickname.trim() || '觉醒者';
-      if (params.newLlmConfig) {
-        updateLLMConfig(params.newLlmConfig);
-      }
-
-      const intro = params.introText?.trim() ?? '';
-      const curr = stateRef.current;
-
-      const nextProfile: HostProfile = {
-        ...curr.profile,
-        currentMainline: intro || curr.profile.currentMainline,
-        updatedAt: Date.now(),
-      };
-
-      const nextSnapshot: LifeOSState = {
-        ...curr,
-        hasBound: true,
-        nickname: finalName.slice(0, 16),
-        profile: nextProfile,
-      };
-      nextSnapshot.focusMission = pickOfflineFocusMission(nextSnapshot);
-
-      playLevelUpSound(curr.settings.soundEnabled);
-      setState(nextSnapshot);
-      stateRef.current = nextSnapshot;
-
+    isConfessingRef.current = true;
+    const myEpoch = mutationEpochRef.current;
+    try {
+      const overdueTitle = prev.activeMission.mission.title;
+      playWarningSound(prev.settings.soundEnabled);
       spawnFloatingTexts([
-        { text: '⚡ 逆袭系统绑定成功！', color: '#F59E0B', offsetX: 0, delayMs: 0 },
-        { text: '全托管中枢已就位', color: '#06B6D4', offsetX: 12, delayMs: 120 },
+        { text: '意志 -5', color: '#E60012', offsetX: 0, delayMs: 0 },
+        { text: '触发急救破冰', color: '#FACC15', offsetX: 10, delayMs: 120 },
       ]);
 
-      const activeCfg = params.newLlmConfig ?? llmConfigRef.current;
-      if (isLLMConfigured(activeCfg)) {
-        llmConfigRef.current = activeCfg;
-        if (intro) {
-          judgeUserInputWithAI(activeCfg, nextSnapshot, intro)
-            .then((verdict) => {
-              applyVerdict(intro, verdict, true);
+      const now = Date.now();
+      const todayKey = getLocalDateKey(now);
+      const beforeWil = prev.stats.WIL;
+      const afterWil = Math.max(0, beforeWil - 5);
+      const lostExp = beforeWil - afterWil;
+
+      const rescueTpl = pickOfflineFocusMission(prev, {
+        excludeTitle: overdueTitle,
+        poolOverride: 'rescue',
+      });
+      const created = createActiveFromTemplate(rescueTpl, false);
+
+      const debuffLog: GrowthLogEntry = {
+        id: uid('log'),
+        timestamp: now,
+        dateKey: todayKey,
+        type: 'debuff',
+        title: `超时抓包认罚：${overdueTitle}`,
+        statChanges: { WIL: -5 },
+      };
+
+      const replyLine = buildOfflineOverdueReply(
+        prev,
+        overdueTitle,
+        created.mission.durationMinutes,
+      );
+      const feedEntry: FeedEntry = {
+        id: uid('fd'),
+        timestamp: now,
+        userText: `【超时抓包】未按时完成《${overdueTitle}》，坦白摸鱼认罚`,
+        intent: 'CONFESS_DEBUFF',
+        reply: replyLine,
+        badges: ['意志 -5', `切入 ${created.mission.durationMinutes}m 急救`],
+        isAi: false,
+      };
+
+      const nextState: LifeOSState = {
+        ...prev,
+        stats: { ...prev.stats, WIL: afterWil },
+        totalExp: Math.max(0, prev.totalExp - lostExp),
+        activeMission: created.active,
+        focusMission: created.mission,
+        feed: [feedEntry, ...prev.feed].slice(0, SYSTEM_CONFIG.MAX_FEED_ENTRIES),
+        logs: [debuffLog, ...prev.logs].slice(0, SYSTEM_CONFIG.MAX_LOG_ENTRIES),
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+
+      const bcPayload: BroadcastPayload = {
+        id: uid('bc'),
+        variant: 'debuff',
+        badgeText: '超时抓包 · 认罚并已切换急救',
+        questTitle: overdueTitle,
+        personaLine: replyLine,
+        statChanges: { WIL: -5 },
+      };
+      broadcastRef.current = bcPayload;
+      setBroadcast(bcPayload);
+    } finally {
+      queueMicrotask(() => {
+        if (mutationEpochRef.current === myEpoch) {
+          isConfessingRef.current = false;
+        }
+      });
+    }
+  }, [spawnFloatingTexts]);
+
+  /** 首次打开多步觉醒绑定（支持初始属性差异化 + 序章觉醒 + 防连击重入） */
+  const bindSystem = useCallback(
+    async (payload: BindSystemPayload): Promise<void> => {
+      if (stateRef.current.hasBound || isBindingRef.current) return;
+      isBindingRef.current = true;
+      try {
+        mutationEpochRef.current += 1;
+        const myEpoch = mutationEpochRef.current;
+        isJudgingRef.current = false;
+        isRefreshingFocusRef.current = false;
+        isRedeemingRef.current = false;
+        isConfessingRef.current = false;
+        setIsJudging(false);
+        setIsRefreshingFocus(false);
+
+        const curr = stateRef.current;
+        const finalName = cleanBindText(payload.nickname, 16) || '觉醒者';
+        if (payload.newLlmConfig) {
+          updateLLMConfig(payload.newLlmConfig);
+        }
+
+        const preset =
+          ORIGIN_ARCHETYPES[payload.originId] ?? ORIGIN_ARCHETYPES.custom;
+        const narrative = buildNarrativeFromBindPayload({
+          ...payload,
+          nickname: finalName,
+        });
+
+        const { stats: initialStats, totalExp: initialTotalExp } =
+          computeInitialStatsFromAffinity(
+            narrative.primaryAffinity,
+            narrative.secondaryAffinity,
+          );
+
+        const now = Date.now();
+        const todayKey = getLocalDateKey(now);
+
+        const resolvedIdentity =
+          cleanBindText(payload.identity, 80) ||
+          (payload.originId !== 'custom' ? preset.defaultIdentity : '');
+        const resolvedMainline =
+          cleanBindText(payload.currentMainline, 120) || preset.defaultMainline;
+        const resolvedWeaknesses =
+          cleanBindText(payload.weaknesses, 80) || preset.defaultWeaknesses;
+
+        const draftProfile: HostProfile = {
+          ...curr.profile,
+          identity: resolvedIdentity,
+          currentMainline: resolvedMainline,
+          weaknesses: resolvedWeaknesses,
+          narrative,
+          updatedAt: now,
+        };
+
+        const awakeningLog: GrowthLogEntry = {
+          id: uid('log_awake'),
+          timestamp: now,
+          dateKey: todayKey,
+          type: 'quest',
+          title: `序章觉醒 · ${narrative.storyActTitle}`,
+          statChanges: initialStats,
+        };
+
+        const baseSnapshot: LifeOSState = {
+          ...curr,
+          hasBound: true,
+          nickname: finalName,
+          profile: draftProfile,
+          stats: initialStats,
+          totalExp: initialTotalExp,
+          activeMission: null,
+          logs: [awakeningLog, ...curr.logs].slice(
+            0,
+            SYSTEM_CONFIG.MAX_LOG_ENTRIES,
+          ),
+          settings: {
+            ...curr.settings,
+            persona: payload.persona,
+          },
+          tutorial: createInitialTutorialState('in_progress'),
+        };
+
+        const starterFocus = pickOfflineFocusMission(baseSnapshot, {
+          isStarter: true,
+        });
+        const offlineGenesis = buildOfflineOnboardingGenesis(
+          baseSnapshot,
+          starterFocus,
+        );
+
+        const mergedMemories = offlineGenesis.initialMemory
+          ? mergeMemories(
+              baseSnapshot.profile.memories,
+              [offlineGenesis.initialMemory],
+              'ai',
+            ).list
+          : baseSnapshot.profile.memories;
+
+        const nextSnapshot: LifeOSState = {
+          ...baseSnapshot,
+          profile: {
+            ...baseSnapshot.profile,
+            memories: mergedMemories,
+            narrative: {
+              ...narrative,
+              storyActTitle: offlineGenesis.storyActTitle,
+              openingHook: offlineGenesis.openingHook,
+            },
+          },
+          focusMission: offlineGenesis.starterMission,
+        };
+
+        playLevelUpSound(nextSnapshot.settings.soundEnabled);
+        stateRef.current = nextSnapshot;
+        setState(nextSnapshot);
+
+        spawnFloatingTexts([
+          {
+            text: narrative.storyActTitle,
+            color: '#FACC15',
+            offsetX: 0,
+            delayMs: 0,
+          },
+          {
+            text: `${STAT_META[narrative.primaryAffinity].name} +${initialStats[narrative.primaryAffinity]}`,
+            color: '#F4F4F0',
+            offsetX: 14,
+            delayMs: 110,
+          },
+        ]);
+
+        const prologueBroadcastId = uid('bc_prologue');
+        const bcPayload: BroadcastPayload = {
+          id: prologueBroadcastId,
+          variant: 'prologue',
+          badgeText: `序章觉醒 · ${narrative.originLabel}`,
+          questTitle: offlineGenesis.storyActTitle,
+          personaLine: offlineGenesis.prologueLine,
+          newMemoryNote: offlineGenesis.initialMemory,
+          statChanges: initialStats,
+          expGain: initialTotalExp,
+        };
+        broadcastRef.current = bcPayload;
+        setBroadcast(bcPayload);
+
+        const activeCfg = payload.newLlmConfig ?? llmConfigRef.current;
+        if (isLLMConfigured(activeCfg)) {
+          llmConfigRef.current = activeCfg;
+          generateOnboardingGenesisWithAI(activeCfg, nextSnapshot, {
+            timeoutMs: 12000,
+          })
+            .then((aiGenesis) => {
+              if (
+                mutationEpochRef.current !== myEpoch ||
+                !aiGenesis.isAiGenerated
+              ) {
+                return;
+              }
+              setState((prev) => {
+                if (!prev.hasBound) return prev;
+                const nextMems = aiGenesis.initialMemory
+                  ? mergeMemories(
+                      prev.profile.memories,
+                      [aiGenesis.initialMemory],
+                      'ai',
+                    ).list
+                  : prev.profile.memories;
+                const canUpgradeStarter =
+                  !prev.activeMission &&
+                  prev.logs.length <= 1 &&
+                  prev.focusMission?.id === offlineGenesis.starterMission.id;
+                return {
+                  ...prev,
+                  profile: {
+                    ...prev.profile,
+                    memories: nextMems,
+                    narrative: {
+                      ...prev.profile.narrative,
+                      storyActTitle: aiGenesis.storyActTitle,
+                      openingHook: aiGenesis.openingHook,
+                    },
+                  },
+                  focusMission: canUpgradeStarter
+                    ? aiGenesis.starterMission
+                    : prev.focusMission,
+                };
+              });
+
+              setBroadcast((currBc) => {
+                if (currBc?.id !== prologueBroadcastId) return currBc;
+                const updatedBc: BroadcastPayload = {
+                  ...currBc,
+                  questTitle: aiGenesis.storyActTitle,
+                  personaLine: aiGenesis.prologueLine,
+                  newMemoryNote: aiGenesis.initialMemory ?? currBc.newMemoryNote,
+                };
+                broadcastRef.current = updatedBc;
+                return updatedBc;
+              });
             })
             .catch(() => {});
         }
-        generateFocusMissionWithAI(activeCfg, nextSnapshot)
-          .then((aiFocus) => {
-            setState((p) => (p.activeMission ? p : { ...p, focusMission: aiFocus }));
-          })
-          .catch(() => {});
+      } finally {
+        isBindingRef.current = false;
       }
     },
-    [applyVerdict, spawnFloatingTexts, updateLLMConfig],
+    [spawnFloatingTexts, updateLLMConfig],
   );
 
   /** 修改宿主昵称 */
@@ -1004,27 +1355,37 @@ export function useLifeOS() {
     }));
   }, []);
 
-  /** 商城列表预设/自定义兑换 */
+  /** 商城列表预设/自定义兑换（含同 tick 防重入与同步扣款） */
   const redeemShopReward = useCallback(
     (reward: ShopReward): { ok: boolean; errorMsg?: string } => {
-      if (state.coins < reward.cost) {
-        playWarningSound(state.settings.soundEnabled);
+      if (isRedeemingRef.current) return { ok: false };
+      if (!Number.isFinite(reward.cost) || reward.cost <= 0) {
         return {
           ok: false,
-          errorMsg: `金币不足（差 ${reward.cost - state.coins} 金币），快回主页汇报成果或接单赚赏金吧！`,
+          errorMsg: '奖励价格异常，请先删除后重新上架！',
+        };
+      }
+      const curr = stateRef.current;
+      if (curr.coins < reward.cost) {
+        playWarningSound(curr.settings.soundEnabled);
+        return {
+          ok: false,
+          errorMsg: `金币不足（差 ${reward.cost - curr.coins} 金币），快回主页汇报成果或接单赚赏金吧！`,
         };
       }
 
-      playCoinRedeemSound(state.settings.soundEnabled);
-      spawnFloatingTexts([
-        { text: '🎉 兑换成功！', color: '#FBBF24', offsetX: 0, delayMs: 0 },
-        { text: `金币 -${reward.cost}`, color: '#06B6D4', offsetX: 16, delayMs: 110 },
-      ]);
+      isRedeemingRef.current = true;
+      const myEpoch = mutationEpochRef.current;
+      try {
+        playCoinRedeemSound(curr.settings.soundEnabled);
+        spawnFloatingTexts([
+          { text: '兑换成功', color: '#FACC15', offsetX: 0, delayMs: 0 },
+          { text: `金币 -${reward.cost}`, color: '#F4F4F0', offsetX: 16, delayMs: 110 },
+        ]);
 
-      const now = Date.now();
-      const todayKey = getLocalDateKey(now);
+        const now = Date.now();
+        const todayKey = getLocalDateKey(now);
 
-      setState((prev) => {
         const logEntry: GrowthLogEntry = {
           id: uid('log'),
           timestamp: now,
@@ -1033,25 +1394,35 @@ export function useLifeOS() {
           title: `商城兑换：${reward.title}`,
           coinChange: -reward.cost,
         };
-        return {
-          ...prev,
-          coins: Math.max(0, prev.coins - reward.cost),
-          logs: [logEntry, ...prev.logs].slice(0, SYSTEM_CONFIG.MAX_LOG_ENTRIES),
+        const nextState: LifeOSState = {
+          ...curr,
+          coins: Math.max(0, curr.coins - reward.cost),
+          logs: [logEntry, ...curr.logs].slice(0, SYSTEM_CONFIG.MAX_LOG_ENTRIES),
         };
-      });
+        stateRef.current = nextState;
+        setState(nextState);
 
-      setBroadcast({
-        id: uid('bc'),
-        variant: 'redeem',
-        badgeText: '🎉 叮！系统商城物资核销成功',
-        questTitle: reward.title,
-        personaLine: pickPersonaLine(state.settings.persona, 'redeem'),
-        coinChange: -reward.cost,
-      });
+        const bcPayload: BroadcastPayload = {
+          id: uid('bc'),
+          variant: 'redeem',
+          badgeText: '系统商城物资核销成功',
+          questTitle: reward.title,
+          personaLine: pickPersonaLine(curr.settings.persona, 'redeem'),
+          coinChange: -reward.cost,
+        };
+        broadcastRef.current = bcPayload;
+        setBroadcast(bcPayload);
 
-      return { ok: true };
+        return { ok: true };
+      } finally {
+        queueMicrotask(() => {
+          if (mutationEpochRef.current === myEpoch) {
+            isRedeemingRef.current = false;
+          }
+        });
+      }
     },
-    [spawnFloatingTexts, state.coins, state.settings.persona, state.settings.soundEnabled],
+    [spawnFloatingTexts],
   );
 
   const addCustomShopReward = useCallback(
@@ -1076,33 +1447,33 @@ export function useLifeOS() {
     }));
   }, []);
 
-  const setPersona = useCallback(
-    (persona: PersonaType) => {
-      playSystemDing(state.settings.soundEnabled);
-      setState((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, persona },
-      }));
-    },
-    [state.settings.soundEnabled],
-  );
+  const setPersona = useCallback((persona: PersonaType) => {
+    playSystemDing(stateRef.current.settings.soundEnabled);
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, persona },
+    }));
+  }, []);
 
+  /** 开关音效（StrictMode 安全：副作用在 updater 外部触发） */
   const toggleSound = useCallback(() => {
-    setState((prev) => {
-      const nextSound = !prev.settings.soundEnabled;
-      if (nextSound) {
-        playSystemDing(true);
-      }
-      return {
-        ...prev,
-        settings: { ...prev.settings, soundEnabled: nextSound },
-      };
-    });
+    const nextSound = !stateRef.current.settings.soundEnabled;
+    if (nextSound) {
+      playSystemDing(true);
+    }
+    stateRef.current = {
+      ...stateRef.current,
+      settings: { ...stateRef.current.settings, soundEnabled: nextSound },
+    };
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, soundEnabled: nextSound },
+    }));
   }, []);
 
   const exportBackup = useCallback(() => {
-    exportStateAsJson(state);
-  }, [state]);
+    exportStateAsJson(stateRef.current);
+  }, []);
 
   const importBackupJson = useCallback(
     (rawText: string): { ok: boolean; message: string } => {
@@ -1115,12 +1486,32 @@ export function useLifeOS() {
             message: '存档文件结构无效，请确认是否为《逆袭系统》导出的 JSON！',
           };
         }
-        const restored: LifeOSState = {
+        mutationEpochRef.current += 1;
+        isJudgingRef.current = false;
+        isRefreshingFocusRef.current = false;
+        isBindingRef.current = false;
+        isRedeemingRef.current = false;
+        isConfessingRef.current = false;
+        setIsJudging(false);
+        setIsRefreshingFocus(false);
+        broadcastRef.current = null;
+        setBroadcast(null);
+        setAiErrorNotice(null);
+        setFloatingItems([]);
+
+        const migratedTutorial =
+          validated.tutorial.status === 'not_started'
+            ? createCompletedTutorialState()
+            : validated.tutorial;
+
+        const restored = reconcileTutorialWithoutBroadcast({
           ...validated,
           hasBound: true,
+          tutorial: migratedTutorial,
           focusMission:
             validated.focusMission ?? pickOfflineFocusMission(validated),
-        };
+        });
+        stateRef.current = restored;
         setState(restored);
         playLevelUpSound(restored.settings.soundEnabled);
         return {
@@ -1135,16 +1526,99 @@ export function useLifeOS() {
   );
 
   const resetAllData = useCallback(() => {
-    const fresh = createInitialState();
-    fresh.focusMission = pickOfflineFocusMission(fresh);
+    mutationEpochRef.current += 1;
+    isJudgingRef.current = false;
+    isRefreshingFocusRef.current = false;
+    isBindingRef.current = false;
+    isRedeemingRef.current = false;
+    isConfessingRef.current = false;
+    setIsJudging(false);
+    setIsRefreshingFocus(false);
+    broadcastRef.current = null;
     setBroadcast(null);
     setAiErrorNotice(null);
+    setFloatingItems([]);
+
+    const fresh = createInitialState();
+    fresh.focusMission = pickOfflineFocusMission(fresh);
+    stateRef.current = fresh;
     setState(fresh);
   }, []);
 
   const dismissBroadcast = useCallback(() => {
+    const currentBc = broadcastRef.current;
+    broadcastRef.current = null;
     setBroadcast(null);
+
+    if (currentBc && currentBc.variant !== 'prologue') {
+      setState((prev) => {
+        const nextTutorial = advanceTutorialState(
+          prev.tutorial,
+          'GROWTH_DISMISSED',
+        );
+        if (nextTutorial === prev.tutorial) return prev;
+        const nextState = { ...prev, tutorial: nextTutorial };
+        stateRef.current = nextState;
+        return nextState;
+      });
+    }
   }, []);
+
+  /** 新手引导第 4 幕：访问【档案与资产】面板完成闭环 */
+  const recordTutorialVisitVault = useCallback((_subTab?: string) => {
+    const curr = stateRef.current;
+    if (curr.tutorial.status !== 'in_progress') return;
+    if (
+      curr.tutorial.currentStep === 'INSPECT_GROWTH_FEEDBACK' &&
+      broadcastRef.current !== null
+    ) {
+      return;
+    }
+
+    const nextTutorial = advanceTutorialState(curr.tutorial, 'VAULT_VISITED');
+    if (nextTutorial === curr.tutorial) return;
+    const nextState: LifeOSState = { ...curr, tutorial: nextTutorial };
+    stateRef.current = nextState;
+    setState(nextState);
+  }, []);
+
+  /** 跳过首日新手引导 */
+  const skipTutorial = useCallback(() => {
+    const curr = stateRef.current;
+    if (
+      curr.tutorial.status === 'completed' ||
+      curr.tutorial.status === 'skipped'
+    ) {
+      return;
+    }
+    const nextState: LifeOSState = {
+      ...curr,
+      tutorial: {
+        ...curr.tutorial,
+        status: 'skipped',
+        completedAt: Date.now(),
+      },
+    };
+    stateRef.current = nextState;
+    setState(nextState);
+  }, []);
+
+  /** 重播首日新手引导（可在设置中重新启用） */
+  const replayTutorial = useCallback(() => {
+    const curr = stateRef.current;
+    if (!curr.hasBound) return;
+    const nextState: LifeOSState = {
+      ...curr,
+      tutorial: createInitialTutorialState('in_progress'),
+    };
+    stateRef.current = nextState;
+    setState(nextState);
+  }, []);
+
+  const examplePrompts = useMemo(
+    () => getOriginExamplePrompts(state.profile.narrative),
+    [state.profile.narrative],
+  );
 
   return {
     state,
@@ -1178,5 +1652,9 @@ export function useLifeOS() {
     importBackupJson,
     resetAllData,
     dismissBroadcast,
+    recordTutorialVisitVault,
+    skipTutorial,
+    replayTutorial,
+    examplePrompts,
   };
 }

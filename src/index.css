@@ -1,6 +1,15 @@
 @import "tailwindcss";
 
-/* 全局基础样式与短剧 HUD 主题动效定义 */
+@theme {
+  --color-void: #09090B;
+  --color-panel: #121317;
+  --color-hairline: #23242A;
+  --color-ink: #F4F4F0;
+  --color-ink-muted: #8E9099;
+  --color-crimson: #E60012;
+  --color-gold: #FACC15;
+}
+
 @layer base {
   * {
     -webkit-tap-highlight-color: transparent;
@@ -8,64 +17,34 @@
 
   html,
   body {
-    background-color: #060911;
-    color: #f8fafc;
+    background-color: #09090B;
+    color: #F4F4F0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 }
 
-/* 科技网格底纹 */
-.hud-grid-bg {
-  background-color: #0B0F19;
-  background-image:
-    radial-gradient(circle at 50% 0%, rgba(6, 182, 212, 0.14) 0%, transparent 55%),
-    radial-gradient(circle at 85% 25%, rgba(245, 158, 11, 0.08) 0%, transparent 45%),
-    linear-gradient(rgba(6, 182, 212, 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(6, 182, 212, 0.04) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+/* 45° 小切角主行动按钮原语 */
+.p-chamfer-sm {
+  clip-path: polygon(
+    0 0,
+    calc(100% - 8px) 0,
+    100% 8px,
+    100% 100%,
+    8px 100%,
+    0 calc(100% - 8px)
+  );
 }
 
-/* 毛玻璃发光卡片 */
-.hud-card {
-  background: linear-gradient(155deg, rgba(19, 27, 46, 0.86) 0%, rgba(11, 15, 25, 0.92) 100%);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(6, 182, 212, 0.22);
-  box-shadow:
-    0 8px 30px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.hud-card-gold {
-  background: linear-gradient(155deg, rgba(40, 29, 12, 0.88) 0%, rgba(15, 18, 30, 0.94) 100%);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(245, 158, 11, 0.42);
-  box-shadow:
-    0 8px 32px rgba(245, 158, 11, 0.14),
-    inset 0 1px 0 rgba(251, 191, 36, 0.16);
-}
-
-.hud-card-danger {
-  background: linear-gradient(155deg, rgba(42, 14, 20, 0.88) 0%, rgba(14, 15, 26, 0.94) 100%);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(239, 68, 68, 0.36);
-  box-shadow:
-    0 8px 28px rgba(239, 68, 68, 0.12),
-    inset 0 1px 0 rgba(248, 113, 113, 0.12);
-}
-
-/* 飘字上浮渐隐动画 */
+/* 飘字上浮渐隐动画（扁平硬阴影描边） */
 @keyframes floatUpFade {
   0% {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.82);
+    transform: translate3d(0, 12px, 0) scale(0.88);
   }
   18% {
     opacity: 1;
-    transform: translate3d(0, -6px, 0) scale(1.08);
+    transform: translate3d(0, -6px, 0) scale(1.06);
   }
   75% {
     opacity: 1;
@@ -73,23 +52,20 @@
   }
   100% {
     opacity: 0;
-    transform: translate3d(0, -68px, 0) scale(0.94);
+    transform: translate3d(0, -66px, 0) scale(0.96);
   }
 }
 
 .animate-float-up {
   animation: floatUpFade 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  text-shadow: 2px 2px 0 #09090B;
 }
 
-/* 弹窗爽感弹入动画 */
+/* 爽利弹窗切入动画 */
 @keyframes hudPopIn {
   0% {
     opacity: 0;
-    transform: scale(0.84) translateY(14px);
-  }
-  65% {
-    opacity: 1;
-    transform: scale(1.03) translateY(-2px);
+    transform: scale(0.94) translateY(8px);
   }
   100% {
     opacity: 1;
@@ -98,40 +74,7 @@
 }
 
 .animate-hud-pop {
-  animation: hudPopIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-/* 核心触发按钮流光扫过特效 */
-@keyframes shimmerSweep {
-  0% {
-    transform: translateX(-130%) skewX(-22deg);
-  }
-  100% {
-    transform: translateX(230%) skewX(-22deg);
-  }
-}
-
-.animate-shimmer-sweep {
-  animation: shimmerSweep 2.8s ease-in-out infinite;
-}
-
-/* 雷达扫描线动画 */
-@keyframes scanBeam {
-  0% {
-    top: 0%;
-    opacity: 0.2;
-  }
-  50% {
-    opacity: 0.95;
-  }
-  100% {
-    top: 96%;
-    opacity: 0.2;
-  }
-}
-
-.animate-scan-beam {
-  animation: scanBeam 1.2s linear infinite;
+  animation: hudPopIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* 隐藏滚动条但保留滚动能力 */

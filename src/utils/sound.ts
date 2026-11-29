@@ -4,19 +4,24 @@ let sharedAudioCtx: AudioContext | null = null;
 
 /** 获取并唤醒全局单例 AudioContext（兼容移动端 Safari/Chrome 自动播放策略） */
 function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const AudioCtxClass =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtxClass) return null;
+  try {
+    if (typeof window === 'undefined') return null;
+    const AudioCtxClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtxClass) return null;
 
-  if (!sharedAudioCtx) {
-    sharedAudioCtx = new AudioCtxClass();
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtxClass();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
   }
-  if (sharedAudioCtx.state === 'suspended') {
-    sharedAudioCtx.resume().catch(() => {});
-  }
-  return sharedAudioCtx;
 }
 
 /** 基础单音合成辅助函数：指定频率、起止时长、波形与音量包络 */
@@ -29,25 +34,29 @@ function playTone(
   peakGain = 0.18,
   endFreq?: number,
 ) {
-  const now = ctx.currentTime + startOffset;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
+  try {
+    const now = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
 
-  osc.type = type;
-  osc.frequency.setValueAtTime(freq, now);
-  if (endFreq) {
-    osc.frequency.exponentialRampToValueAtTime(endFreq, now + duration);
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq) {
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + duration);
+    }
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  } catch {
+    // 忽略浏览器音频受限或设备异常
   }
-
-  gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-
-  osc.start(now);
-  osc.stop(now + duration + 0.02);
 }
 
 /** 播放清脆短剧系统“叮！”提示音（双泛音水晶钟声） */

@@ -80,9 +80,18 @@ export function loadLLMConfig(): LLMConfig {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<LLMConfig>;
     return {
-      baseUrl: parsed.baseUrl?.trim() || fallback.baseUrl,
-      apiKey: parsed.apiKey?.trim() || fallback.apiKey,
-      model: parsed.model?.trim() || fallback.model,
+      baseUrl:
+        typeof parsed.baseUrl === 'string'
+          ? parsed.baseUrl.trim()
+          : fallback.baseUrl,
+      apiKey:
+        typeof parsed.apiKey === 'string'
+          ? parsed.apiKey.trim()
+          : fallback.apiKey,
+      model:
+        typeof parsed.model === 'string'
+          ? parsed.model.trim()
+          : fallback.model,
     };
   } catch {
     return fallback;
@@ -127,13 +136,20 @@ export function normalizeChatCompletionsUrl(rawBaseUrl: string): string {
   return `${trimmed}/v1/chat/completions`;
 }
 
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** 从模型输出文本中稳健提取第一个完整可解析 JSON 对象（剥离 <think>、支持代码块与多段花括号回退） */
 export function extractJsonObject<T>(rawText: string): T | null {
   const cleaned = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 
   // 1. 先尝试直接整体解析
   try {
-    return JSON.parse(cleaned) as T;
+    const parsed = JSON.parse(cleaned);
+    if (isPlainJsonObject(parsed)) {
+      return parsed as T;
+    }
   } catch {
     // 继续匹配代码块
   }
@@ -143,7 +159,10 @@ export function extractJsonObject<T>(rawText: string): T | null {
   let fencedMatch: RegExpExecArray | null;
   while ((fencedMatch = fencedRegex.exec(cleaned)) !== null) {
     try {
-      return JSON.parse(fencedMatch[1].trim()) as T;
+      const parsed = JSON.parse(fencedMatch[1].trim());
+      if (isPlainJsonObject(parsed)) {
+        return parsed as T;
+      }
     } catch {
       // 尝试下一个块
     }
@@ -189,7 +208,11 @@ export function extractJsonObject<T>(rawText: string): T | null {
     if (closedAt !== -1) {
       const candidate = cleaned.slice(startIdx, closedAt + 1);
       try {
-        return JSON.parse(candidate) as T;
+        const parsed = JSON.parse(candidate);
+        if (isPlainJsonObject(parsed)) {
+          return parsed as T;
+        }
+        cursor = startIdx + 1;
       } catch {
         cursor = startIdx + 1;
       }
@@ -264,8 +287,14 @@ export async function callLLMChat(
     }
     return content;
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('请求超时（超过 45 秒），请检查网络或切换更快模型。');
+    if (
+      (err instanceof DOMException || err instanceof Error) &&
+      err.name === 'AbortError'
+    ) {
+      const effectiveTimeoutMs = options?.timeoutMs ?? 45000;
+      throw new Error(
+        `请求超时（超过 ${Math.round(effectiveTimeoutMs / 1000)} 秒），请检查网络或切换更快模型。`,
+      );
     }
     if (err instanceof TypeError && err.message.includes('fetch')) {
       throw new Error(

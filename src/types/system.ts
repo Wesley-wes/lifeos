@@ -18,6 +18,74 @@ export type PersonaType = 'cold' | 'flatter' | 'savage';
 /** 时间感知时段分类 */
 export type TimeSlotKey = 'lateNight' | 'morning' | 'midday' | 'afternoon' | 'evening';
 
+/** 宿主初始出身/逆袭剧本原型 */
+export type OriginArchetypeId =
+  | 'campus_tech'
+  | 'career_break'
+  | 'creator_solo'
+  | 'exam_sprint'
+  | 'custom';
+
+/** 宿主初始属性倾向（映射五维属性键） */
+export type StatAffinityId = StatKey;
+
+/** 宿主剧情人设与开篇爽剧档案 */
+export interface NarrativeProfile {
+  originId: OriginArchetypeId;
+  originLabel: string;
+  primaryAffinity: StatAffinityId;
+  secondaryAffinity: StatAffinityId;
+  openingHook: string;
+  storyActTitle: string;
+}
+
+/** 首日剧情化新手引导步骤 ID */
+export type TutorialStepId =
+  | 'ACCEPT_OR_FINISH_QUEST'
+  | 'ONEBOX_ADJUDICATION'
+  | 'INSPECT_GROWTH_FEEDBACK'
+  | 'EXPLORE_VAULT'
+  | 'COMPLETED';
+
+/** 新手引导总状态 */
+export type TutorialStatus =
+  | 'not_started'
+  | 'in_progress'
+  | 'completed'
+  | 'skipped';
+
+/** 新手引导持久化状态 */
+export interface TutorialState {
+  status: TutorialStatus;
+  currentStep: TutorialStepId;
+  completedSteps: TutorialStepId[];
+  completedAt?: number;
+}
+
+/** 多步灵魂绑定向导提交载荷 */
+export interface BindSystemPayload {
+  nickname: string;
+  persona: PersonaType;
+  originId: OriginArchetypeId;
+  customOriginLabel?: string;
+  identity: string;
+  currentMainline: string;
+  weaknesses: string;
+  primaryAffinity: StatAffinityId;
+  secondaryAffinity: StatAffinityId;
+  newLlmConfig?: LLMConfig;
+}
+
+/** 开篇“人生逆袭”序章生成结果 */
+export interface OnboardingGenesisResult {
+  storyActTitle: string;
+  openingHook: string;
+  prologueLine: string;
+  starterMission: FocusMission;
+  initialMemory?: string;
+  isAiGenerated: boolean;
+}
+
 /** 首页唯一焦点行动卡 / 限时指派任务结构 */
 export interface FocusMission {
   id: string;
@@ -145,6 +213,8 @@ export interface HostProfile {
   energyRhythm: string;
   /** 长期行为记忆库 */
   memories: HostMemoryItem[];
+  /** 剧情人设与开篇爽剧档案 */
+  narrative: NarrativeProfile;
   /** 最近更新时间戳 */
   updatedAt: number;
 }
@@ -181,12 +251,14 @@ export interface LifeOSState {
   logs: GrowthLogEntry[];
   /** 系统设置 */
   settings: SystemSettings;
+  /** 首日剧情化新手引导状态 */
+  tutorial: TutorialState;
 }
 
 /** 中央爽剧播报弹窗载荷 */
 export interface BroadcastPayload {
   id: string;
-  variant: 'normal' | 'crit' | 'debuff' | 'redeem';
+  variant: 'normal' | 'crit' | 'debuff' | 'redeem' | 'prologue';
   badgeText: string;
   questTitle: string;
   personaLine: string;

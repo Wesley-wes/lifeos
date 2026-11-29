@@ -1,12 +1,4 @@
-import {
-  AlertTriangle,
-  Brain,
-  Coins,
-  Crown,
-  Gift,
-  Sparkles,
-  Zap,
-} from 'lucide-react';
+import { useEffect } from 'react';
 import { STAT_KEYS, STAT_META } from '../config/systemConfig';
 import type { BroadcastPayload } from '../types/system';
 
@@ -15,153 +7,181 @@ interface SystemBroadcastModalProps {
   onClose: () => void;
 }
 
-/** 屏幕中央短剧系统播报弹窗（单次裁决直出：普通结算 / ⚡命运暴击 / 👑晋升 / ⚠️破戒 / 🎉放行） */
+/** 屏幕中央 Persona 切屏裁决弹窗（普通结算 / 命运暴击 / 晋升 / 破戒 / 放行 / 序章觉醒） */
 export function SystemBroadcastModal({
   payload,
   onClose,
 }: SystemBroadcastModalProps) {
+  useEffect(() => {
+    if (!payload) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [payload, onClose]);
+
   if (!payload) return null;
 
   const isCrit = payload.variant === 'crit';
   const isDebuff = payload.variant === 'debuff';
   const isRedeem = payload.variant === 'redeem';
+  const isPrologue = payload.variant === 'prologue';
 
-  const containerStyle = isCrit
-    ? 'border-amber-400/80 bg-gradient-to-b from-[#2E2008]/95 via-[#141726]/98 to-[#0B0F19] shadow-[0_0_55px_rgba(245,158,11,0.42)]'
+  const leftBorderCls = isCrit
+    ? 'border-l-[#FACC15]'
+    : isRedeem
+      ? 'border-l-[#FACC15]'
+      : 'border-l-[#E60012]';
+
+  const tagCls = isCrit
+    ? 'bg-[#FACC15] text-[#09090B]'
+    : isDebuff || isPrologue
+      ? 'bg-[#E60012] text-[#F4F4F0]'
+      : 'bg-[#F4F4F0] text-[#09090B]';
+
+  const ctaCls = isCrit
+    ? 'bg-[#FACC15] text-[#09090B] hover:bg-[#FACC15]/90'
+    : isRedeem
+      ? 'bg-[#F4F4F0] text-[#09090B] hover:bg-[#F4F4F0]/90'
+      : 'bg-[#E60012] text-[#F4F4F0] hover:bg-[#E60012]/90';
+
+  const ctaText = isCrit
+    ? '笑纳双倍天命气运'
     : isDebuff
-      ? 'border-red-500/75 bg-gradient-to-b from-[#2F0D14]/95 via-[#15121D]/98 to-[#0B0F19] shadow-[0_0_50px_rgba(239,68,68,0.38)]'
+      ? '知耻后勇 · 立刻止损'
       : isRedeem
-        ? 'border-amber-400/65 bg-gradient-to-b from-[#261D0D]/95 via-[#121829]/98 to-[#0B0F19] shadow-[0_0_45px_rgba(245,158,11,0.3)]'
-        : 'border-cyan-400/65 bg-gradient-to-b from-[#0E2433]/95 via-[#0F1628]/98 to-[#0B0F19] shadow-[0_0_45px_rgba(6,182,212,0.32)]';
+        ? '愉快享用奖励'
+        : isPrologue
+          ? '开启逆袭序章 · 接下首道指令'
+          : '收下奖励 · 继续推进';
 
   const statEntries = payload.statChanges
     ? STAT_KEYS.filter((k) => (payload.statChanges?.[k] ?? 0) !== 0)
     : [];
+  const hasCoins = (payload.coinChange ?? 0) !== 0;
+  const hasPrologueExp = isPrologue && (payload.expGain ?? 0) > 0;
 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/75 px-5 backdrop-blur-sm"
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-[#09090B]/90 px-4"
     >
       <div
+        data-testid="broadcast-modal"
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className={`animate-hud-pop relative w-full max-w-[400px] overflow-hidden rounded-2xl border p-5 ${containerStyle}`}
+        className={`animate-hud-pop relative max-h-[88dvh] w-full max-w-[420px] overflow-y-auto rounded-none border border-[#23242A] border-l-[4px] bg-[#121317] p-5 sm:p-6 ${leftBorderCls}`}
       >
-        {isCrit && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-500 via-yellow-200 to-amber-500" />
-        )}
-
-        {/* 顶部徽章 */}
-        <div className="mb-3 flex items-center justify-between gap-2">
+        {/* 顶部 Persona 斜切标签 + 右侧状态角标 */}
+        <div className="flex items-start justify-between gap-3">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-extrabold tracking-wide ${
-              isCrit
-                ? 'border-amber-300/60 bg-amber-400/20 text-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.35)]'
-                : isDebuff
-                  ? 'border-red-400/50 bg-red-500/20 text-red-200'
-                  : isRedeem
-                    ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
-                    : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200'
-            }`}
+            className={`inline-flex -skew-x-12 px-2.5 py-0.5 font-mono text-[11px] font-black tracking-wider ${tagCls}`}
           >
-            {isCrit ? (
-              <Zap className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />
-            ) : isDebuff ? (
-              <AlertTriangle className="h-3.5 w-3.5 text-red-400" />
-            ) : isRedeem ? (
-              <Gift className="h-3.5 w-3.5 text-amber-300" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
-            )}
-            {payload.badgeText}
+            <span className="inline-block skew-x-12 [overflow-wrap:anywhere]">
+              {payload.badgeText}
+            </span>
           </span>
 
           {isCrit && (
-            <span className="rounded-md bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-xs font-black text-slate-950 shadow">
+            <span className="shrink-0 border border-[#FACC15] px-1.5 py-0.5 font-mono text-[10px] font-black tracking-wider text-[#FACC15]">
               CRIT ×2
+            </span>
+          )}
+
+          {isPrologue && (
+            <span className="shrink-0 font-mono text-[10px] font-black tracking-[0.2em] text-[#8E9099]">
+              PROLOGUE
             </span>
           )}
         </div>
 
-        <h3 className="mb-2 text-lg font-black text-white">{payload.questTitle}</h3>
+        {/* 标题 */}
+        <h3 className="mt-4 text-[20px] font-black leading-snug tracking-tight text-[#F4F4F0] [overflow-wrap:anywhere]">
+          {payload.questTitle}
+        </h3>
 
-        <div
-          className={`mb-3.5 rounded-xl border p-3 text-xs leading-relaxed ${
-            isCrit
-              ? 'border-amber-400/30 bg-amber-950/30 text-amber-100'
-              : isDebuff
-                ? 'border-red-500/30 bg-red-950/30 text-red-100'
-                : 'border-slate-700/70 bg-slate-900/70 text-slate-200'
+        {/* 无框系统人格裁决台词 */}
+        <p
+          className={`mt-2.5 text-[13px] leading-relaxed [overflow-wrap:anywhere] ${
+            isPrologue ? 'text-[#F4F4F0]/90' : 'text-[#8E9099]'
           }`}
         >
-          <p>“{payload.personaLine}”</p>
-        </div>
+          “{payload.personaLine}”
+        </p>
 
+        {/* 记忆沉淀注记 */}
         {payload.newMemoryNote && (
-          <div className="mb-3.5 flex items-start gap-2 rounded-xl border border-cyan-400/40 bg-cyan-500/10 p-2.5 text-xs text-cyan-100">
-            <Brain className="mt-0.5 h-4 w-4 shrink-0 text-cyan-300" />
-            <div>
-              <span className="font-extrabold text-cyan-300">系统已记住：</span>
-              <span className="ml-1 text-slate-200">{payload.newMemoryNote}</span>
-            </div>
+          <div className="mt-3.5 border-l-2 border-[#23242A] py-0.5 pl-3 text-xs leading-relaxed text-[#8E9099] [overflow-wrap:anywhere]">
+            <span className="font-bold text-[#F4F4F0]">系统记档</span>
+            <span className="mx-1.5 text-[#8E9099]/60">·</span>
+            <span>{payload.newMemoryNote}</span>
           </div>
         )}
 
+        {/* 境界晋升区块 */}
         {payload.levelUpInfo && (
-          <div className="mb-4 flex items-center gap-3 rounded-xl border border-amber-300/60 bg-gradient-to-r from-amber-500/25 via-yellow-500/20 to-cyan-500/20 p-3 shadow-[0_0_24px_rgba(245,158,11,0.28)]">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/25 text-amber-300">
-              <Crown className="h-6 w-6" />
+          <div className="mt-4 border-l-[3px] border-l-[#FACC15] bg-[#09090B] px-3.5 py-2.5">
+            <div className="font-mono text-[10px] font-black tracking-widest text-[#FACC15] uppercase">
+              REALM BREAKTHROUGH · 境界晋升
             </div>
-            <div>
-              <div className="text-[11px] font-bold tracking-wider text-amber-300 uppercase">
-                REALM BREAKTHROUGH · 境界晋升！
-              </div>
-              <div className="text-sm font-black text-white">
-                荣升【{payload.levelUpInfo.newRealm}】
-              </div>
+            <div className="mt-0.5 text-sm font-black text-[#F4F4F0]">
+              荣升【{payload.levelUpInfo.newRealm}】
             </div>
           </div>
         )}
 
-        {(statEntries.length > 0 || (payload.coinChange ?? 0) !== 0) && (
-          <div className="mb-5 flex flex-wrap gap-2">
+        {/* 纯排版五维属性 / 金币 / 序章经验结算条 */}
+        {(statEntries.length > 0 || hasCoins || hasPrologueExp) && (
+          <div className="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1.5 border-t border-[#23242A] pt-3 font-mono text-xs">
             {statEntries.map((key) => {
               const delta = payload.statChanges?.[key] ?? 0;
-              const meta = STAT_META[key];
               const positive = delta > 0;
               return (
-                <div
-                  key={key}
-                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
-                    positive
-                      ? isCrit
-                        ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                        : meta.badgeClass
-                      : 'border-red-500/45 bg-red-500/15 text-red-300'
-                  }`}
-                >
-                  <span>{meta.name}</span>
-                  <span className="text-sm font-black">
+                <div key={key} className="inline-flex items-baseline gap-1.5">
+                  <span className="font-bold text-[#8E9099]">
+                    {STAT_META[key].name}
+                  </span>
+                  <span
+                    className={`font-black tabular-nums ${
+                      positive
+                        ? isCrit
+                          ? 'text-[#FACC15]'
+                          : 'text-[#F4F4F0]'
+                        : 'text-[#E60012]'
+                    }`}
+                  >
                     {positive ? `+${delta}` : delta}
                   </span>
                 </div>
               );
             })}
 
-            {(payload.coinChange ?? 0) !== 0 && (
-              <div
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
-                  (payload.coinChange ?? 0) > 0
-                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
-                    : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200'
-                }`}
-              >
-                <Coins className="h-3.5 w-3.5 text-amber-400" />
-                <span>金币</span>
-                <span className="text-sm font-black">
+            {hasCoins && (
+              <div className="inline-flex items-baseline gap-1.5">
+                <span className="font-bold text-[#8E9099]">金币</span>
+                <span
+                  className={`font-black tabular-nums ${
+                    (payload.coinChange ?? 0) > 0
+                      ? 'text-[#FACC15]'
+                      : 'text-[#8E9099]'
+                  }`}
+                >
                   {(payload.coinChange ?? 0) > 0
                     ? `+${payload.coinChange}`
                     : payload.coinChange}
+                </span>
+              </div>
+            )}
+
+            {hasPrologueExp && (
+              <div className="inline-flex items-baseline gap-1.5">
+                <span className="font-bold text-[#8E9099]">初始经验</span>
+                <span className="font-black tabular-nums text-[#FACC15]">
+                  {payload.expGain}/100
                 </span>
               </div>
             )}
@@ -170,24 +190,11 @@ export function SystemBroadcastModal({
 
         <button
           type="button"
+          data-testid="broadcast-confirm-btn"
           onClick={onClose}
-          className={`w-full rounded-xl py-3 text-sm font-black tracking-wide transition active:scale-[0.98] ${
-            isCrit
-              ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 text-slate-950 shadow-[0_0_20px_rgba(245,158,11,0.45)]'
-              : isDebuff
-                ? 'bg-gradient-to-r from-red-600 to-rose-500 text-white shadow-[0_0_18px_rgba(239,68,68,0.35)]'
-                : isRedeem
-                  ? 'bg-gradient-to-r from-amber-500 to-cyan-400 text-slate-950'
-                  : 'bg-gradient-to-r from-cyan-500 to-sky-400 text-slate-950 shadow-[0_0_18px_rgba(6,182,212,0.35)]'
-          }`}
+          className={`mt-5 w-full p-chamfer-sm py-3.5 text-sm font-black tracking-wider transition active:translate-y-px ${ctaCls}`}
         >
-          {isCrit
-            ? '⚡ 笑纳双倍天命气运'
-            : isDebuff
-              ? '知耻后勇 · 立刻止损'
-              : isRedeem
-                ? '愉快享用奖励'
-                : '收下奖励 · 继续推进'}
+          {ctaText}
         </button>
       </div>
     </div>

@@ -1,29 +1,46 @@
-import { useRef, useState } from 'react';
-import { Loader2, Mic, MicOff, Send } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, Mic, MicOff, Send, Zap } from 'lucide-react';
 
 interface OneBoxInputProps {
   isJudging: boolean;
+  placeholderHint?: string;
   onSubmit: (text: string) => Promise<boolean>;
 }
 
-/** 万能一句话指令框（固定底部操作区，支持懒人快捷胶囊 + Web Speech 原生语音输入） */
-export function OneBoxInput({ isJudging, onSubmit }: OneBoxInputProps) {
+/** 万能一句话指令框（单行极简底座，支持紧凑急救入口 + 同步防重入 + Web Speech 原生语音输入） */
+export function OneBoxInput({
+  isJudging,
+  placeholderHint,
+  onSubmit,
+}: OneBoxInputProps) {
   const [text, setText] = useState('');
   const [isListening, setIsListening] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const submittingRef = useRef(false);
 
   const speechSupported =
     typeof window !== 'undefined' &&
     Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
   const handleSend = async (overrideText?: string) => {
     const payload = (overrideText ?? text).trim();
-    if (!payload || isJudging) return;
-    const ok = await onSubmit(payload);
-    // 只有裁决成功才清空输入框，若接口报错保留原文方便重试
-    if (ok && !overrideText) {
-      setText('');
+    if (!payload || isJudging || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      const ok = await onSubmit(payload);
+      // 只有裁决成功才清空输入框，若接口报错保留原文方便重试
+      if (ok && !overrideText) {
+        setText('');
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -64,56 +81,38 @@ export function OneBoxInput({ isJudging, onSubmit }: OneBoxInputProps) {
     }
   };
 
+  const resolvedPlaceholder =
+    placeholderHint?.trim() || '说人话：干完啥 / 摸鱼急救 / 新DDL...';
+
   return (
-    <div className="fixed inset-x-0 bottom-[60px] z-40 mx-auto w-full max-w-[480px] border-t border-cyan-500/20 bg-gradient-to-t from-[#080C17] via-[#0A101E]/96 to-[#0A101E]/88 px-3 pt-2 pb-2.5 backdrop-blur-xl">
-      {/* 上排：3 个超懒快捷指令胶囊 */}
-      <div className="mb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+    <div className="fixed inset-x-0 bottom-[52px] z-40 mx-auto w-full max-w-[520px] border-t border-[#23242A] bg-[#09090B] px-4 pt-2.5 pb-1.5 md:border-x md:border-x-[#23242A]">
+      <div className="flex items-center gap-1 border border-[#23242A] bg-[#121317] p-1 transition focus-within:border-[#F4F4F0]">
         <button
           type="button"
           disabled={isJudging}
-          onClick={() => handleSend('正在摆烂刷手机，救我，给我一个最小破冰任务')}
-          className="shrink-0 rounded-full border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-200 transition hover:bg-red-500/25 active:scale-95 disabled:opacity-50"
+          onClick={() => handleSend('我快摆烂了，系统拉我一把')}
+          title="摆烂急救"
+          aria-label="摆烂急救"
+          className="flex h-8 w-8 shrink-0 items-center justify-center text-[#8E9099] transition hover:text-[#E60012] active:translate-y-px disabled:opacity-40"
         >
-          🔥 摆烂急救
+          <Zap className="h-3.5 w-3.5" />
         </button>
 
-        <button
-          type="button"
-          disabled={isJudging}
-          onClick={() => handleSend('有15分钟空档，给我安排一个具体推进任务')}
-          className="shrink-0 rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-500/25 active:scale-95 disabled:opacity-50"
-        >
-          ⏱️ 有空档
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setText((prev) => prev || '刚完成了');
-            inputRef.current?.focus();
-          }}
-          className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/25 active:scale-95"
-        >
-          ✅ 汇报刚干完的事
-        </button>
-      </div>
-
-      {/* 下排：一体化万能指令输入条 */}
-      <div className="flex items-center gap-1.5 rounded-2xl border border-cyan-500/35 bg-slate-950/90 p-1.5 shadow-[0_0_24px_rgba(6,182,212,0.16)] focus-within:border-amber-400/70">
         <input
           ref={inputRef}
           type="text"
+          data-testid="onebox-input"
           disabled={isJudging}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();
               handleSend();
             }
           }}
-          placeholder="只管说人话：干完啥 / 摸鱼了 / 想玩游戏 / 新DDL..."
-          className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs font-medium text-white placeholder-slate-500 outline-none"
+          placeholder={resolvedPlaceholder}
+          className="min-w-0 flex-1 bg-transparent px-1 py-1.5 text-sm font-medium text-[#F4F4F0] placeholder-[#8E9099] outline-none"
         />
 
         {speechSupported && (
@@ -122,10 +121,11 @@ export function OneBoxInput({ isJudging, onSubmit }: OneBoxInputProps) {
             disabled={isJudging}
             onClick={toggleSpeech}
             title={isListening ? '停止听写' : '语音输入'}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+            aria-label={isListening ? '停止听写' : '语音输入'}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center transition ${
               isListening
-                ? 'animate-pulse bg-red-500 text-white shadow-[0_0_14px_rgba(239,68,68,0.6)]'
-                : 'text-slate-400 hover:bg-slate-800 hover:text-cyan-300'
+                ? 'bg-[#E60012] text-[#F4F4F0]'
+                : 'text-[#8E9099] hover:text-[#F4F4F0]'
             }`}
           >
             {isListening ? (
@@ -138,15 +138,16 @@ export function OneBoxInput({ isJudging, onSubmit }: OneBoxInputProps) {
 
         <button
           type="button"
+          data-testid="onebox-submit-btn"
           disabled={!text.trim() || isJudging}
           onClick={() => handleSend()}
           aria-label="发送给系统裁决"
-          className="flex h-8 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-amber-400 to-cyan-400 text-slate-950 transition active:scale-95 disabled:opacity-40"
+          className="flex h-8 w-8 shrink-0 items-center justify-center bg-[#E60012] text-[#F4F4F0] transition hover:bg-[#E60012]/90 active:translate-y-px disabled:bg-[#23242A] disabled:text-[#8E9099]"
         >
           {isJudging ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            <Send className="h-4 w-4" />
+            <Send className="h-3.5 w-3.5" />
           )}
         </button>
       </div>
